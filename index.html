@@ -13,6 +13,9 @@
     .btn:hover{background:#374151}
     .btn.secondary{background:#fff;color:#111827}
     .btn.secondary:hover{background:#f3f4f6}
+    .btn:disabled{cursor:not-allowed;opacity:0.6}
+    .btn:disabled:hover{background:#111827}
+    .btn.secondary:disabled:hover{background:#fff}
     .muted{color:#6b7280;font-size:14px}
     .hidden{display:none}
     .step-title{font-weight:700;font-size:18px;margin-bottom:8px}
@@ -1010,13 +1013,38 @@
       return "其他飯店價格";
     }
 
-    async function submitT4(decision) {
+    /* ⭐ 修正（2026-12）：T4 只允許送出一次
+       - 第一次按下「完成購買」或「放棄購買」就同時鎖住兩個按鈕，防止連點與兩個都按
+       - 訂單寫入成功後隱藏整個 T4 區塊，只留感謝頁
+       - 訂單寫入失敗時解鎖按鈕，讓受試者重新送出，避免遺失購買決策 */
+    let t4Submitting = false;
+    const T4_BUTTON_IDS = ['btn_checkout', 'btn_abandon'];
+
+    function setT4ButtonsLocked(locked, activeBtn) {
+      T4_BUTTON_IDS.forEach((id) => {
+        const b = q('#' + id);
+        if (!b) return;
+        if (b.dataset.label === undefined) b.dataset.label = b.textContent;
+        b.disabled = locked;
+        b.setAttribute('aria-disabled', locked ? 'true' : 'false');
+        if (!locked) b.textContent = b.dataset.label;
+      });
+      if (locked && activeBtn) activeBtn.textContent = '⏳ 送出中，請稍候…';
+    }
+
+    async function submitT4(decision, clickedBtn) {
+      if (t4Submitting) return;
+
       const fair = getRadio('t4_fair');
       const intent = getRadio('t4_intent');
       if (fair == null || intent == null) {
         alert('請先完成兩題');
         return;
       }
+
+      t4Submitting = true;
+      setT4ButtonsLocked(true, clickedBtn);
+
       const reasonRadio = document.querySelector('input[name="t4_reason"]:checked');
       const sliderVal = reasonRadio ? Number(reasonRadio.value) : 50;
       const reasonText = sliderLabel(sliderVal);
@@ -1025,6 +1053,7 @@
       await logSurvey('T4', 't4_final_intent', intent, null);
       await logSurvey('T4', 't4_reason_slider', sliderVal, reasonText);
 
+      let orderSaved = false;
       try {
         const { error } = await supabaseClient.from('orders').insert([{
           session_id: SESSION_ID,
@@ -1032,16 +1061,28 @@
           status: decision
         }]);
         if (error) throw error;
+        orderSaved = true;
         console.log('✅ 訂單已保存:', decision);
       } catch (e) {
         console.error('❌ 訂單保存失敗:', e);
       }
+
+      if (!orderSaved) {
+        t4Submitting = false;
+        setT4ButtonsLocked(false);
+        alert('❌ 網路連線不穩，您的選擇尚未送出。\n請再按一次您的選擇。');
+        return;
+      }
+
       await logEvent('T4', decision === "success" ? 'complete_checkout' : 'abandon_checkout', { reason: reasonText, slider: sliderVal });
-      q('#done').classList.remove('hidden');
+
+      hide('T4');
+      show('done');
+      q('#done').scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
-    q('#btn_checkout').addEventListener('click', () => submitT4("success"));
-    q('#btn_abandon').addEventListener('click', () => submitT4("abandon"));
+    q('#btn_checkout').addEventListener('click', (e) => submitT4("success", e.currentTarget));
+    q('#btn_abandon').addEventListener('click', (e) => submitT4("abandon", e.currentTarget));
 
     /* ====== 啟動：建立 session 後顯示 T0 ====== */
     const ok = await startSession();
